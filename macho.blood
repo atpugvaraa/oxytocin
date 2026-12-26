@@ -1,0 +1,92 @@
+namespace oxytocin
+
+pub enum MachoError {
+    TooShort,
+    NotMacho,
+    NoRoom { need: u64, have: u64 },
+}
+
+pub struct Header {
+    ncmds: u32,
+    sizeofcmds: u32,
+}
+
+pub fn readHeader(data: [u8]) -> Header fails { MachoError } {
+    if data.len() < 32 {
+        fail MachoError.TooShort
+    }
+
+    if std.bytes.load_u32_le(data, 0) != 0xFEED_FACF {
+        fail MachoError.NotMacho
+    }
+
+    Header {
+        ncmds: std.bytes.load_u32_le(data, 16),
+        sizeofcmds: std.bytes.load_u32_le(data, 20),
+    }
+}
+
+pub fn firstSection(data: [u8]) -> u64 fails { MachoError } {
+    let header = readHeader(data)?
+    let lowest = data.len()
+    let at: u64 = 32
+    for _ in 0..header.ncmds {
+        let cmd = std.bytes.load_u32_le(data, at)
+        let size = std.bytes.load_u32_le(data, at + 4).to_u64()
+        if cmd == 0x19 {
+            let count = std.bytes.load_u32_le(data, at + 64).to_u64()
+            for i in 0..count {
+                let section = at + 72 + i * 80
+                let start = std.bytes.load_u32_le(data, section + 48).to_u64()
+                if start > 0 && start < lowest {
+                    lowest = start
+                }
+            }
+        }
+        at += size
+    }
+
+    lowest
+}
+
+pub fn freeSpace(data: [u8]) -> u64 fails { MachoError } {
+    let header = readHeader(data)?
+    let listEnd = 32 + header.sizeofcmds.to_u64()
+    firstSection(data)? - listEnd
+}
+
+pub fn loadLine(path: str) -> std.bytes.Bytes {
+    let name = std.bytes.Bytes.new()
+    name.push_str(path)
+    name.push_byte(0)
+    while name.len() % 8 != 0 {
+        name.push_byte(0)
+    }
+
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(0x0C)
+    out.push_u32_le((24 + name.len()).to_u32())
+    out.push_u32_le(24)
+    out.push_u32_le(2)
+    out.push_u32_le(0)
+    out.push_u32_le(0)
+    out.push_bytes(name.view_of())
+    out
+}
+
+pub fn inject(mut image: Vec<u8>, path: str) fails { MachoError } {
+    let header = readHeader(image)?
+    let line = loadLine(path)
+    let need = line.len()
+    let have = freeSpace(image)?
+    if need > have {
+        fail MachoError.NoRoom { need: need, have: have }
+    }
+
+    let listEnd = 32 + header.sizeofcmds.to_u64()
+    for i in 0..need {
+        image[listEnd + i] = line.view_of()[i]
+    }
+    std.bytes.store_u32_le_slice(mut image, 16, header.ncmds + 1)
+    std.bytes.store_u32_le_slice(mut image, 20, header.sizeofcmds + need.to_u32())
+}
