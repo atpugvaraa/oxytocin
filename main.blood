@@ -34,6 +34,11 @@ pub enum Cmd {
         @cli.Command(positional: true, value_name: "TWEAK", help: "the tweak .dylib")
         tweak: str,
     },
+    @cli.Command(help: "download an app you own and unlock it")
+    Get {
+        @cli.Command(positional: true, value_name: "ID", help: "the bundle ID, like com.company.app")
+        id: str,
+    },
 }
 
 fn say(text: str) needs { std.sys.Stdio } {
@@ -48,6 +53,43 @@ fn sh(program: str, args: Vec<str>) -> str needs { std.sys.Process} fails { std.
 
     let out = std.sys.Process.run(cmd)?
     out.stdout.clone()
+}
+
+pub struct ToolFailed {
+    name: str,
+}
+
+fn talk(program: str, args: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError, ToolFailed } {
+    let cmd = std.sys.command(program)
+    for a in args {
+        cmd.args.push(a.clone())
+    }
+
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Inherit,
+        stdout: std.sys.Stream.Inherit,
+        stderr: std.sys.Stream.Inherit,
+        own_group: false,
+        reset_sigpipe: false,
+    })?
+    let exit = child.wait()?
+    if exit != (std.sys.Exit.Code { code: 0 }) {
+        fail ToolFailed { name: program.clone() }
+    }
+}
+
+fn fetch(id: str) needs { std.sys.Host } fails { std.sys.IoError, std.sys.Nonzero, ToolFailed } {
+    let locked = "apps/$id.locked.ipa"
+    let open = "apps/$id.ipa"
+    std.sys.Fs.make_dir_all("apps")?
+
+    say("downloading $id...")
+    talk("/opt/homebrew/bin/ipatool", ["download", "-b", id.clone(), "-o", locked.clone()])?
+
+    say("unlocking...")
+    talk("../bin/hermes", ["-o", open.clone(), locked.clone()])?
+    let _ = sh("rm", [locked])?
+    say("saved $open")
 }
 
 fn stage(app: str) needs { std.sys.Host } fails { std.sys.IoError, std.sys.Nonzero } {
@@ -79,7 +121,7 @@ fn finish() needs { std.sys.Host } fails { std.sys.IoError, std.sys.Nonzero, std
     say("done, look at your iPhone")
 }
 
-fn run(cmd: Cmd) needs { std.sys.Host } fails { MachoError, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+fn run(cmd: Cmd) needs { std.sys.Host } fails { MachoError, ToolFailed, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
     match cmd {
         .Install { app } => {
             stage(app)?
@@ -108,6 +150,9 @@ fn run(cmd: Cmd) needs { std.sys.Host } fails { MachoError, std.sys.IoError, std
             addTweak(tweak)?
             finish()?
         }
+        .Get { id } => {
+            fetch(id)?
+        }
     }
 }
 
@@ -119,6 +164,7 @@ fn perform(cmd: Cmd) -> u8 needs { std.sys.Host } {
         MachoError.TooShort => { say("the file is too short"); 1u8 },
         MachoError.NotMacho => { say("the file is not 64-bit Mach-O file"); 1u8 },
         MachoError.NoRoom { need, have } => { say("not enough room: need $need, have $have"); 1u8 },
+        ToolFailed { name } => { say("$name did not finish"); 1u8 },
         std.sys.IoError { .. } => { say("could not read or write a file"); 1u8 },
         std.sys.Nonzero { output } => { say("a command failed: ${output.stderr}"); 1u8 },
         std.Malformed { .. } => { say("that text was not valid"); 1u8 },
