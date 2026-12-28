@@ -1,0 +1,57 @@
+namespace oxytocin
+
+pub struct NoPhone {}
+
+// Adds spaces until the text columns line up with width.
+fn pad(text: str, width: u64) -> str {
+    let out = text.clone();
+    while out.len() < width {
+        out.push(" ")
+    }
+    out
+}
+
+fn row(label: str, value: str) needs { std.sys.Stdio } {
+    say(" ${pad(label, 10)}$value")
+}
+
+fn pick(key: str, file: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let answer = sh("plutil", ["-extract", key.clone(), "raw", file.clone()])?
+    answer.trim()
+}
+
+// Asks the iPhone who it is. Fails if it can't be reached.
+fn phoneLine() -> str needs { std.sys.Host } fails { NoPhone, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    let phone = std.sys.Fs.read_text("me/device.txt")?
+    let file = "me/phone.json"
+    let asked: Option<str> = try sh("xcrun", ["devicectl", "device", "info", "details", "--timeout", "10", "--device", phone, "--json-output", file.clone()])
+    if asked.is_none() {
+        fail NoPhone {}
+    }
+    if pick("result.connectionProperties.tunnelState", file)? != "connected" {
+        fail NoPhone {}
+    }
+    let name = pick("result.deviceProperties.name", file)?
+    let model = pick("result.hardwareProperties.marketingName", file)?
+    let ios = pick("result.deviceProperties.osVersionNumber", file)?
+    "$name ($model, iOS $ios)"
+}
+
+fn signingRows() needs { std.sys.Host } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    let file = "me/profile.plist"
+    let _ = sh("security", ["cms", "-D", "-i", "me/profile.mobileprovision", "-o", file.clone()])?
+    let owner = pick("TeamName", file)?
+    let team = pick("TeamIdentifier.0", file)?
+    let until = pick("ExpirationDate", file)?.split("T")
+    row("account", "$owner (team $team)")
+
+    let who = std.sys.Fs.read_text("me/identity.txt")?
+    let cert = "not in your keychain"
+    for line in sh("security", ["find-identity", "-v", "-p", "codesigning"])?.lines() {
+        if line.contains(who.trim()) {
+            cert = line.split("\"")[1].clone()
+        }
+    }
+    row("cert", cert)
+    row("profile", "good until ${until[0]}")
+}

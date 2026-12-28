@@ -3,18 +3,17 @@ namespace oxytocin
 @derive(cli.Command)
 @cli.Command(name: "xc", about: "", version: "0.1.0")
 pub enum Cmd {
-    @cli.Command(help: "sign an app and put it on your iPhone")
+    @cli.Command(help: "show your iPhone, account and certificate")
+    Status,
+    @cli.Command(help: "sign an app and open it on your iPhone, with a tweak if you give one")
     Install {
-        @cli.Command(positional: true, value_name: "APP", help: "the .app folder")
+        @cli.Command(positional: true, value_name: "APP", help: "the .ipa or .app")
         app: str,
+        @cli.Command(positional: true, value_name: "TWEAK", help: "the tweak .dylib")
+        tweak: Option<str>,
     },
     @cli.Command(help: "show what is in an app's program file")
     Inspect {
-        @cli.Command(positional: true, value_name: "FILE", help: "the program file")
-        file: str,
-    },
-    @cli.Command(help: "measure the free space for a tweak")
-    Room {
         @cli.Command(positional: true, value_name: "FILE", help: "the program file")
         file: str,
     },
@@ -27,15 +26,8 @@ pub enum Cmd {
         @cli.Command(positional: true, value_name: "OUT", help: "where to save the patched copy")
         out: str,
     },
-    @cli.Command(help: "add a tweak, sign it and open it on your iPhone")
-    Go {
-        @cli.Command(positional: true, value_name: "APP", help: "the .app folder")
-        app: str,
-        @cli.Command(positional: true, value_name: "TWEAK", help: "the tweak .dylib")
-        tweak: str,
-    },
     @cli.Command(help: "download an app you own and unlock it")
-    Get {
+    Download {
         @cli.Command(positional: true, value_name: "ID", help: "the bundle ID, like com.company.app")
         id: str,
     },
@@ -92,51 +84,117 @@ fn fetch(id: str) needs { std.sys.Host } fails { std.sys.IoError, std.sys.Nonzer
     say("saved $open")
 }
 
+fn ask(key: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let answer = sh("plutil", ["-extract", key.clone(), "raw", "out/Patched.app/Info.plist"])?
+    answer.trim()
+}
+
+fn put(key: str, value: str, file: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let _ = sh("plutil", ["-replace", key.clone(), "-string", value.clone(), file.clone()])?
+}
+
+fn unpack(app: str) needs { std.sys.Host } fails { std.sys.IoError, std.sys.Nonzero } {
+    let _ = sh("rm", ["-rf", "out"])?
+    if !app.ends_with(".ipa") {
+        let _ = sh("ditto", [app.clone(), "out/Patched.app"])?
+        return
+    }
+
+    say("opening the ipa...")
+    let _ = sh("ditto", ["-x", "-k", app.clone(), "out/ipa"])?
+    for item in std.sys.Fs.list("out/ipa/Payload")? {
+        if item.name.ends_with(".app") {
+            let _ = sh("mv", ["out/ipa/Payload/${item.name}", "out/Patched.app"])?
+        }
+    }
+}
+
 fn stage(app: str) needs { std.sys.Host } fails { std.sys.IoError, std.sys.Nonzero } {
-    let _ = sh("ditto", [app.clone(), "out/Patched.app"])?
+    unpack(app)?
+    for extra in ["PlugIns", "Extensions", "Watch", "SC_Info"] {
+        let _ = sh("rm", ["-rf", "out/Patched.app/$extra"])?
+    }
+
+    let parts = ask("CFBundleIdentifier")?.split(".")
+    let id = "aaravgupta.${parts[parts.len() - 1]}"
+    put("CFBundleIdentifier", id, "out/Patched.app/Info.plist")?
+
+    let rights = "out/entitlements.plist"
+    let _ = sh("cp", ["me/entitlements.plist", rights.clone()])?
+    let old = sh("plutil", ["-extract", "application-identifier", "raw", rights.clone()])?
+    let full = old.trim().replace("aaravgupta.oxydemo", id)
+    put("application-identifier", full, rights)?
+    put("keychain-access-groups.0", full, rights)?
     let _ = sh("ditto", ["me/profile.mobileprovision", "out/Patched.app/embedded.mobileprovision"])?
 }
 
+fn sign(path: str) needs { std.sys.Host } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    let who = std.sys.Fs.read_text("me/identity.txt")?
+    let _ = sh("codesign", ["-f", "-s", who, path.clone()])?
+}
+
 fn addTweak(tweak: str) needs { std.sys.Host } fails { MachoError, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
-    let program = "out/Patched.app/Demo"
+    let program = "out/Patched.app/${ask("CFBundleExecutable")?}"
     let inside = "out/Patched.app/tweak.dylib"
     let _ = sh("ditto", [tweak.clone(), inside.clone()])?
 
     let data = std.sys.Fs.read(program)?
     inject(mut data, "@executable_path/tweak.dylib")?
     std.sys.Fs.write(program, data)?
-
-    let who = std.sys.Fs.read_text("me/identity.txt")?
-    let _ = sh("codesign", ["-f", "-s", who, inside])?
+    sign(inside)?
     say("tweak added")
 }
 
 fn finish() needs { std.sys.Host } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    let frameworks = "out/Patched.app/Frameworks"
+    if std.sys.Fs.exists(frameworks)? {
+        for item in std.sys.Fs.list(frameworks)? {
+            sign("$frameworks/${item.name}")?
+        }
+    }
+
     let who = std.sys.Fs.read_text("me/identity.txt")?
     let phone = std.sys.Fs.read_text("me/device.txt")?
-    let _ = sh("codesign", ["-f", "-s", who, "--entitlements", "me/entitlements.plist", "out/Patched.app"])?
-    say("signed, installing...")
+    let id = ask("CFBundleIdentifier")?
+    let _ = sh("codesign", ["-f", "-s", who, "--entitlements", "out/entitlements.plist", "out/Patched.app"])?
+    say("signed, installing $id...")
     let _ = sh("xcrun", ["devicectl", "device", "install", "app", "--device", phone.clone(), "out/Patched.app"])?
-    let _ = sh("xcrun", ["devicectl", "device", "process", "launch", "--terminate-existing", "--device", phone.clone(), "aaravgupta.oxydemo"])?
+    let _ = sh("xcrun", ["devicectl", "device", "process", "launch", "--terminate-existing", "--device", phone, id])?
     say("done, look at your iPhone")
 }
 
-fn run(cmd: Cmd) needs { std.sys.Host } fails { MachoError, ToolFailed, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+fn install(app: str, tweak: Option<str>) needs { std.sys.Host } fails { NoPhone, MachoError, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    row("iPhone", phoneLine()?)
+    signingRows()?
+    row("app", app)
+    if tweak is .Some(file) {
+        row("tweak", file)
+    }
+    say("")
+
+    stage(app)?
+    if tweak is .Some(file) {
+        addTweak(file)?
+    }
+    finish()?
+}
+
+fn run(cmd: Cmd) needs { std.sys.Host } fails { NoPhone, MachoError, ToolFailed, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
     match cmd {
-        .Install { app } => {
-            stage(app)?
-            finish()?
+        .Status => {
+            let phone = try { phoneLine()? } catch { NoPhone {} => "not connected", e => fail e }
+            row("iPhone", phone)
+            signingRows()?
+        }
+        .Install { app, tweak } => {
+            install(app, tweak)?
         }
         .Inspect { file } => {
             let data = std.sys.Fs.read(file)?
             let header = readHeader(data)?
             say("load commands: ${header.ncmds}")
             say("commands size: ${header.sizeofcmds}")
-        }
-        .Room { file } => {
-            let data = std.sys.Fs.read(file)?
-            let free = freeSpace(data)?
-            say("free bytes: $free")
+            say("free bytes: ${freeSpace(data)?}")
         }
         .Inject { file, dylib, out } => {
             let data = std.sys.Fs.read(file)?
@@ -145,12 +203,7 @@ fn run(cmd: Cmd) needs { std.sys.Host } fails { MachoError, ToolFailed, std.sys.
             std.sys.Fs.write(out, data)?
             say("injected $dylib")
         }
-        .Go { app, tweak } => {
-            stage(app)?
-            addTweak(tweak)?
-            finish()?
-        }
-        .Get { id } => {
+        .Download { id } => {
             fetch(id)?
         }
     }
@@ -164,6 +217,7 @@ fn perform(cmd: Cmd) -> u8 needs { std.sys.Host } {
         MachoError.TooShort => { say("the file is too short"); 1u8 },
         MachoError.NotMacho => { say("the file is not 64-bit Mach-O file"); 1u8 },
         MachoError.NoRoom { need, have } => { say("not enough room: need $need, have $have"); 1u8 },
+        NoPhone {} => { say("can't reach your iPhone. Plug it in, unlock it and try again"); 1u8 },
         ToolFailed { name } => { say("$name did not finish"); 1u8 },
         std.sys.IoError { .. } => { say("could not read or write a file"); 1u8 },
         std.sys.Nonzero { output } => { say("a command failed: ${output.stderr}"); 1u8 },
