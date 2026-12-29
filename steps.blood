@@ -1,0 +1,67 @@
+namespace oxytocin
+
+pub struct Step {
+    name: str,
+    file: str,
+    usual: u64,
+    clock: std.time.Timer,
+}
+
+fn lastTime(file: str) -> u64 needs { std.sys.Fs } {
+    try {
+        std.num.parse_u64(std.sys.Fs.read_text(file)?.trim())?
+    } catch {
+        std.sys.IoError { .. } => 0u64,
+        std.Malformed { .. } => 0u64,
+        std.Overflow { .. } => 0u64,
+    }
+}
+
+fn seconds(ms: u64) -> str {
+    "${ms / 1000}.${ms % 1000 / 100}s"
+}
+
+fn begin(name: str, app: str) -> Step needs { std.sys.Host } {
+    let parts = app.split("/")
+    let file = "times/${parts[parts.len() - 1]}.$name"
+    let step = Step { name: name.clone(), usual: lastTime(file), file, clock: std.time.Timer.start() }
+    tick(step)
+    step
+}
+
+fn tick(step: Step) needs { std.sys.Host } {
+    if !std.sys.Stdio.is_tty(2) {
+        return
+    }
+    let line = "\r\x1b[K  ${pad(step.name, 12)}${seconds(step.clock.elapsed_ms())}"
+    if step.usual > 0 {
+        line.push(" of about ${seconds(step.usual)}")
+    }
+    let _ = try std.sys.Stdio.write_err_bytes(std.bytes.of_str(line))
+}
+
+fn end(step: Step) needs { std.sys.Host } fails { std.sys.IoError } {
+    let took = step.clock.elapsed_ms()
+    std.sys.Fs.make_dir_all("times")?
+    std.sys.write_text(step.file, "$took")?
+    say("  ${pad(step.name, 12)}${seconds(took)}")
+}
+
+fn watch(step: Step, program: str, args: Vec<str>) needs { std.sys.Host } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command(program)
+    for a in args {
+        cmd.args.push(a.clone())
+    }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    while true {
+        let done = child.wait_within(100000000) ?? .Some(std.sys.Exit.Code { code: 0 })
+        if done.is_some() {
+            break
+        }
+        tick(step)
+    }
+    let output = child.close()?
+    if output.status != (std.sys.Exit.Code { code: 0 }) {
+        fail std.sys.Nonzero { output }
+    }
+}

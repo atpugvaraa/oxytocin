@@ -2,6 +2,15 @@ namespace oxytocin
 
 pub struct NoPhone {}
 
+// Wipes the live line first, so messages never land on top of it.
+fn say(text: str) needs { std.sys.Stdio } {
+    if std.sys.Stdio.is_tty(2) {
+        std.sys.Stdio.eprintln("\r\x1b[K$text")
+    } else {
+        std.sys.Stdio.eprintln(text)
+    }
+}
+
 // Adds spaces until the text columns line up with width.
 fn pad(text: str, width: u64) -> str {
     let out = text.clone();

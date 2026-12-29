@@ -33,10 +33,6 @@ pub enum Cmd {
     },
 }
 
-fn say(text: str) needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln(text)
-}
-
 fn sh(program: str, args: Vec<str>) -> str needs { std.sys.Process} fails { std.sys.IoError, std.sys.Nonzero } {
     let cmd = std.sys.command(program)
     for a in args {
@@ -93,15 +89,14 @@ fn put(key: str, value: str, file: str) needs { std.sys.Process } fails { std.sy
     let _ = sh("plutil", ["-replace", key.clone(), "-string", value.clone(), file.clone()])?
 }
 
-fn unpack(app: str) needs { std.sys.Host } fails { std.sys.IoError, std.sys.Nonzero } {
+fn unpack(step: Step, app: str) needs { std.sys.Host } fails { std.sys.IoError, std.sys.Nonzero } {
     let _ = sh("rm", ["-rf", "out"])?
     if !app.ends_with(".ipa") {
         let _ = sh("ditto", [app.clone(), "out/Patched.app"])?
         return
     }
 
-    say("opening the ipa...")
-    let _ = sh("ditto", ["-x", "-k", app.clone(), "out/ipa"])?
+    watch(step, "ditto", ["-x", "-k", app.clone(), "out/ipa"])?
     for item in std.sys.Fs.list("out/ipa/Payload")? {
         if item.name.ends_with(".app") {
             let _ = sh("mv", ["out/ipa/Payload/${item.name}", "out/Patched.app"])?
@@ -110,7 +105,8 @@ fn unpack(app: str) needs { std.sys.Host } fails { std.sys.IoError, std.sys.Nonz
 }
 
 fn stage(app: str) needs { std.sys.Host } fails { std.sys.IoError, std.sys.Nonzero } {
-    unpack(app)?
+    let step = begin("unpack", app)
+    unpack(step, app)?
     for extra in ["PlugIns", "Extensions", "Watch", "SC_Info"] {
         let _ = sh("rm", ["-rf", "out/Patched.app/$extra"])?
     }
@@ -126,6 +122,7 @@ fn stage(app: str) needs { std.sys.Host } fails { std.sys.IoError, std.sys.Nonze
     put("application-identifier", full, rights)?
     put("keychain-access-groups.0", full, rights)?
     let _ = sh("ditto", ["me/profile.mobileprovision", "out/Patched.app/embedded.mobileprovision"])?
+    end(step)?
 }
 
 fn sign(path: str) needs { std.sys.Host } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
@@ -133,7 +130,8 @@ fn sign(path: str) needs { std.sys.Host } fails { std.sys.IoError, std.sys.Nonze
     let _ = sh("codesign", ["-f", "-s", who, path.clone()])?
 }
 
-fn addTweak(tweak: str) needs { std.sys.Host } fails { MachoError, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+fn addTweak(tweak: str, app: str) needs { std.sys.Host } fails { MachoError, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    let step = begin("tweak", app)
     let program = "out/Patched.app/${ask("CFBundleExecutable")?}"
     let inside = "out/Patched.app/tweak.dylib"
     let _ = sh("ditto", [tweak.clone(), inside.clone()])?
@@ -142,10 +140,11 @@ fn addTweak(tweak: str) needs { std.sys.Host } fails { MachoError, std.sys.IoErr
     inject(mut data, "@executable_path/tweak.dylib")?
     std.sys.Fs.write(program, data)?
     sign(inside)?
-    say("tweak added")
+    end(step)?
 }
 
-fn finish() needs { std.sys.Host } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+fn finish(app: str) needs { std.sys.Host } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    let signing = begin("sign", app)
     let frameworks = "out/Patched.app/Frameworks"
     if std.sys.Fs.exists(frameworks)? {
         for item in std.sys.Fs.list(frameworks)? {
@@ -157,26 +156,37 @@ fn finish() needs { std.sys.Host } fails { std.sys.IoError, std.sys.Nonzero, std
     let phone = std.sys.Fs.read_text("me/device.txt")?
     let id = ask("CFBundleIdentifier")?
     let _ = sh("codesign", ["-f", "-s", who, "--entitlements", "out/entitlements.plist", "out/Patched.app"])?
-    say("signed, installing $id...")
-    let _ = sh("xcrun", ["devicectl", "device", "install", "app", "--device", phone.clone(), "out/Patched.app"])?
-    let _ = sh("xcrun", ["devicectl", "device", "process", "launch", "--terminate-existing", "--device", phone, id])?
-    say("done, look at your iPhone")
+    end(signing)?
+
+    let installing = begin("install", app)
+    watch(installing, "xcrun", ["devicectl", "device", "install", "app", "--device", phone.clone(), "out/Patched.app"])?
+    end(installing)?
+
+    let opening = begin("open", app)
+    watch(opening, "xcrun", ["devicectl", "device", "process", "launch", "--terminate-existing", "--device", phone, id])?
+    end(opening)?
 }
 
 fn install(app: str, tweak: Option<str>) needs { std.sys.Host } fails { NoPhone, MachoError, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    let total = begin("total", app)
     row("iPhone", phoneLine()?)
     signingRows()?
     row("app", app)
     if tweak is .Some(file) {
         row("tweak", file)
     }
+    if total.usual > 0 {
+        row("time", "about ${seconds(total.usual)}, like last time")
+    }
     say("")
 
     stage(app)?
     if tweak is .Some(file) {
-        addTweak(file)?
+        addTweak(file, app)?
     }
-    finish()?
+    finish(app)?
+    end(total)?
+    say("done, look at your iPhone")
 }
 
 fn run(cmd: Cmd) needs { std.sys.Host } fails { NoPhone, MachoError, ToolFailed, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
