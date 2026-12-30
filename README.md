@@ -18,7 +18,7 @@
 Oxytocin brings the whole workflow into one command-line tool, `xc`. Download an app you own, decrypt it and inspect its executable. Sign and sideload it as is, or build a Swift tweak and inject it before installation.
 
 - **Jailed devices** — `xc install` can inject a tweak, sign the modified app with your certificate and launch it on your device in one command.
-- **Jailbroken devices** — Build a tweak in Swift and package it as a `.deb` for rootless or rootful jailbreaks. Support for the new per-tweak package layout is still in progress.
+- **Jailbroken devices** — Build a tweak in Swift and package it as a `.deb` for rootless or rootful jailbreaks.
 
 Today, `xc` coordinates external tools for parts of the app workflow. The plan is to bring app downloads, on-device decryption, signing and sideloading directly into Oxytocin so you won’t need to set up separate third-party tools.
 
@@ -89,10 +89,11 @@ Blush/
 
 Keep the folder and target names in sync. For example, `xc build ~/Tweaks/Blush` uses the last component of that path to select the Swift product.
 
+For a jailbroken device, run `xc deb Blush`. It builds the library once and writes both packages to `Blush/build/` — `Blush_iphoneos-arm64.deb` for rootless and `Blush_iphoneos-arm.deb` for rootful.
+
 ## Limits
 
 - The build targets arm64 iOS apps. It does not produce arm64e system tweaks.
-- `xc deb` still reads metadata from the old shared package layout.
 
 ## Credits
 
