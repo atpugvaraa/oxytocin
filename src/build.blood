@@ -150,3 +150,11 @@ fn build(folder: str) -> str needs { std.sys.Host } fails { NoTweak, std.sys.IoE
     end(step)?
     dylib
 }
+
+// -t takes a tweak's name, which gets built first, or a finished .dylib.
+fn ready(tweak: str) -> str needs { std.sys.Host } fails { NoTweak, std.sys.IoError, std.sys.Nonzero } {
+    if tweak.ends_with(".dylib") {
+        return tweak.clone()
+    }
+    build(tweak)?
+}

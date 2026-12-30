@@ -9,8 +9,10 @@ pub enum Cmd {
     Install {
         @cli.Command(positional: true, value_name: "APP", help: "the .ipa or .app")
         app: str,
-        @cli.Command(positional: true, value_name: "TWEAK", help: "the tweak .dylib")
+        @cli.Command(short: "t", value_name: "TWEAK", help: "the tweak .dylib")
         tweak: Option<str>,
+        @cli.Command(help: "add FLEX, to look around inside the app")
+        flex: bool,
     },
     @cli.Command(help: "start a new tweak")
     New {
@@ -142,14 +144,14 @@ fn sign(path: str) needs { std.sys.Host } fails { std.sys.IoError, std.sys.Nonze
     let _ = sh("codesign", ["-f", "-s", who, path.clone()])?
 }
 
-fn addTweak(tweak: str, app: str) needs { std.sys.Host } fails { MachoError, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
-    let step = begin("tweak", app)
+fn addTweak(name: str, tweak: str, app: str) needs { std.sys.Host } fails { MachoError, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    let step = begin(name, app)
     let program = "out/Patched.app/${ask("CFBundleExecutable")?}"
-    let inside = "out/Patched.app/tweak.dylib"
+    let inside = "out/Patched.app/$name.dylib"
     let _ = sh("ditto", [tweak.clone(), inside.clone()])?
 
     let data = std.sys.Fs.read(program)?
-    inject(mut data, "@executable_path/tweak.dylib")?
+    inject(mut data, "@executable_path/$name.dylib")?
     std.sys.Fs.write(program, data)?
     sign(inside)?
     end(step)?
@@ -179,7 +181,7 @@ fn finish(app: str) needs { std.sys.Host } fails { std.sys.IoError, std.sys.Nonz
     end(opening)?
 }
 
-fn install(app: str, tweak: Option<str>) needs { std.sys.Host } fails { NoPhone, MachoError, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+fn install(app: str, tweak: Option<str>, flex: bool) needs { std.sys.Host } fails { NoPhone, NoTweak, MachoError, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
     let total = begin("total", app)
     row("iPhone", phoneLine()?)
     signingRows()?
@@ -192,9 +194,16 @@ fn install(app: str, tweak: Option<str>) needs { std.sys.Host } fails { NoPhone,
     }
     say("")
 
-    stage(app)?
+    let dylib = ""
     if tweak is .Some(file) {
-        addTweak(file, app)?
+        dylib = ready(file)?
+    }
+    stage(app)?
+    if dylib != "" {
+        addTweak("tweak", dylib, app)?
+    }
+    if flex {
+        addTweak("flex", "flex.dylib", app)?
     }
     finish(app)?
     end(total)?
@@ -208,8 +217,8 @@ fn run(cmd: Cmd) needs { std.sys.Host } fails { NoPhone, NoTweak, MachoError, To
             row("iPhone", phone)
             signingRows()?
         }
-        .Install { app, tweak } => {
-            install(app, tweak)?
+        .Install { app, tweak, flex } => {
+            install(app, tweak, flex)?
         }
         .New { name, app } => {
             create(name, app)?
