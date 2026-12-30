@@ -12,6 +12,13 @@ pub enum Cmd {
         @cli.Command(positional: true, value_name: "TWEAK", help: "the tweak .dylib")
         tweak: Option<str>,
     },
+    @cli.Command(help: "start a new tweak")
+    New {
+        @cli.Command(positional: true, value_name: "NAME", help: "its name, like Instagram")
+        name: str,
+        @cli.Command(positional: true, value_name: "APP", help: "the app's bundle ID, like com.burbn.instagram")
+        app: str,
+    },
     @cli.Command(help: "show what is in an app's program file")
     Inspect {
         @cli.Command(positional: true, value_name: "FILE", help: "the program file")
@@ -198,6 +205,9 @@ fn run(cmd: Cmd) needs { std.sys.Host } fails { NoPhone, MachoError, ToolFailed,
         }
         .Install { app, tweak } => {
             install(app, tweak)?
+        }
+        .New { name, app } => {
+            create(name, app)?
         }
         .Inspect { file } => {
             let data = std.sys.Fs.read(file)?

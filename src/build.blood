@@ -1,0 +1,115 @@
+namespace oxytocin
+
+fn promptField(label: str, fallback: str) -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, ToolFailed } {
+    let byte = std.bytes.Bytes.with_capacity(1)
+    while true {
+        std.sys.Stdio.write_out("$label: ")?
+        let line = std.bytes.Bytes.with_capacity(80)
+        while true {
+            byte.clear()
+            if std.sys.Stdio.read_in_max(mut byte, 1)? == 0 {
+                if line.len() == 0 { fail ToolFailed { name: "xc new (input ended)" } }
+                break
+            }
+            let ch = byte.view_of()[0]
+            if ch == 10 { break }
+            if ch >= 32 && ch != 127 { line.push_byte(ch) }
+        }
+        let answer = line.to_str()?.trim()
+        if answer.len() > 0 { return answer }
+        if fallback.len() > 0 { return fallback.clone() }
+        say("Please enter a value.")
+    }
+    ""
+}
+
+fn packageId() -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, ToolFailed } {
+    while true {
+        let id = promptField("Package ID (e.g. com.example.mytweak)", "")?
+        let valid = id.len() >= 2
+        let i = 0u64
+        while i < id.len() {
+            let c = id.byte(i)
+            let alnum = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+            if !alnum && (i == 0 || (c != '.' && c != '+' && c != '-')) { valid = false }
+            i += 1
+        }
+        if valid { return id }
+        say("Use at least two lowercase letters, digits, dots, + or -. Start with a letter or digit.")
+    }
+    ""
+}
+
+fn create(name: str, app: str) needs { std.sys.Host } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, ToolFailed } {
+    // check whether ${name} already exists
+    let dir = "$name"
+    if std.sys.Fs.exists(dir)? {
+        say("$dir already exists, so I left it alone")
+        return
+    }
+
+    let id = packageId()?
+    let description = promptField("Description [A tweak for $app]", "A tweak for $app")?
+    let author = promptField("Author", "")?
+    let maintainer = promptField("Maintainer [$author]", author)?
+
+    // create the directory
+    std.sys.Fs.make_dir_all(dir)?
+
+    // create the package
+    let package = sh("swift", ["package", "--package-path", "${dir}", "init", "--type", "library", "--name", "${dir}"])?
+
+    let _ = std.sys.write_text("${dir}/Package.swift", PACKAGE)?
+    let _ = std.sys.write_text("${dir}/Sources/${name}/${name}.swift", TWEAK)?
+
+    // Which app a jailbroken iPhone should load it into.
+    std.sys.write_text("$dir/filter.plist", "{ Filter = { Bundles = ( \"$app\" ); }; }\n")?
+    // What Sileo and Zebra show about it.
+    std.sys.write_text("$dir/control", "Package: $id\nName: $name\nVersion: 0.0.1\nDescription: $description\nAuthor: $author\nMaintainer: $maintainer\nSection: Tweaks\nDepends: mobilesubstrate\n")?
+    say("made $dir")
+}
+
+// Update the package name and target name in Package.swift
+const PACKAGE: str = r#"// swift-tools-version: 5.10
+import Foundation
+import PackageDescription
+
+let name = URL(fileURLWithPath: #filePath).deletingLastPathComponent().lastPathComponent
+
+let package = Package(
+    name: name,
+    platforms: [.iOS(.v15)],
+    products: [
+        .library(name: name, type: .dynamic, targets: [name]),
+    ],
+    dependencies: [
+        .package(url: "https://github.com/atpugvaraa/oxytocin", branch: "main"),
+    ],
+    targets: [
+        .target(
+            name: name,
+            dependencies: [.product(name: "Oxytocin", package: "oxytocin")],
+        ),
+    ]
+)
+"#
+
+const TWEAK: str = r#"import UIKit
+import Oxytocin
+
+// Replace "SomeClass" with a class from the app. FLEX can show you its name.
+@ClassHook("SomeClass", type: UIViewController.self)
+class MyHook {
+    @Hook("viewDidLoad")
+    func viewDidLoad() {
+        orig.viewDidLoad()
+        target.view.backgroundColor = .systemPink
+    }
+}
+
+// This runs before the app starts. Turn each hook on here.
+@_cdecl("tweak_start")
+public func tweakStart() {
+    MyHook.activate()
+}
+"#
