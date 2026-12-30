@@ -1,0 +1,123 @@
+/// The oxytocin heart: solid red glass, lit by two soft boxes.
+namespace bloodshot.heart
+
+priv fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+
+// The classic heart surface (Taubin, 1993), rearranged so it stays smooth everywhere.
+// Inside is negative, outside is positive. fat makes it thicker from front to back.
+// soft rounds off the notch at the top and the point at the bottom.
+priv fn side(p: bloodshot.V3, fat: f32) -> f32 {
+    let soft = 0.006
+    let z2 = p.z*p.z/(fat*fat)
+    let body = p.x*p.x + 2.25*z2 + p.y*p.y - 1.0
+    body - p.y*std.f32.pow(p.x*p.x + 0.1125*z2 + soft, 1.0/3.0)
+}
+
+// A round lamp that fades out towards its edge, made of thin rings.
+priv fn lamp(table: Table, mut s: bloodshot.Scene3D, at: bloodshot.V3, size: f32, power: f32) {
+    let toward = v(0.0, 0.1, 0.0).sub(at).unit()
+    for i in 0..120u64 {
+        let u = (i.to_f32() + 1.0)/120.0
+        let pose = bloodshot.Transform3D.align_y(at.add(toward.mul(0.0006*(120.0 - i.to_f32()))), toward).scaled(size*u, size*u, size*u)
+        let fade = (1.0 - u*u)*(1.0 - u*u)
+        let glow = table.settings.env + power*fade
+        s.instance(table.disc, pose, bloodshot.Material3D { albedo: v(0.0, 0.0, 0.0), base_ior: 1.0, emission: v(glow, glow, glow) })
+    }
+}
+
+priv fn heart(fat: f32) -> bloodshot.Mesh3D fails { bloodshot.Error } {
+    let lo = v(-1.3, -1.15, -1.1)
+    let hi = v(1.3, 1.35, 1.1)
+    let grid = bloodshot.SdfGrid3D { min: lo, max: hi, nx: 180u32, ny: 180u32, nz: 120u32 }
+    let values: Vec<f32> = []
+    for iz in 0..121u64 {
+        for iy in 0..181u64 {
+            for ix in 0..181u64 {
+                let p = v(lo.x + (hi.x - lo.x)*ix.to_f32()/180.0, lo.y + (hi.y - lo.y)*iy.to_f32()/180.0, lo.z + (hi.z - lo.z)*iz.to_f32()/120.0)
+                values.push(side(p, fat))
+            }
+        }
+    }
+    bloodshot.sdf_mesh_samples(values.view_of(), grid)?
+}
+
+@derive(Copy)
+priv struct Settings { mask: f32, tint: f32, turn: f32, env: f32, key: f32, rim: f32, ior: f32, exposure: f32, sky: f32, back: f32, fat: f32, tilt: f32 }
+
+priv fn knob(mut params: bloodshot.FilmParams, name: str, initial: f64, min: f64, max: f64) -> f32 fails { bloodshot.Error } {
+    params.float(bloodshot.FloatParam { name: name.clone(), domain: .Look, initial, min, max, help: name.clone() })?.to_f32()
+}
+
+priv fn controls(mut params: bloodshot.FilmParams) -> Settings fails { bloodshot.Error } {
+    Settings {
+        mask: knob(mut params, "mask", 0.0, 0.0, 1.0)?
+        tint: knob(mut params, "tint", 1.0, 0.0, 6.0)?
+        turn: knob(mut params, "turn", -0.32, -3.2, 3.2)?
+        env: knob(mut params, "env", 0.75, 0.0, 4.0)?
+        key: knob(mut params, "key", 1.0, 0.0, 10.0)?
+        rim: knob(mut params, "rim", 1.0, 0.0, 10.0)?
+        ior: knob(mut params, "ior", 1.38, 1.01, 2.5)?
+        exposure: knob(mut params, "exposure", 1.0, 0.1, 5.0)?
+        sky: knob(mut params, "sky", 1.0, 0.0, 6.0)?
+        back: knob(mut params, "back", 1.0, 0.0, 10.0)?
+        fat: knob(mut params, "fat", 1.15, 0.5, 1.6)?
+        tilt: knob(mut params, "tilt", 0.0, -1.0, 1.0)?
+    }
+}
+
+@derive(Copy)
+pub struct Table { priv settings: Settings, priv heart: bloodshot.MeshId, priv disc: bloodshot.MeshId }
+
+priv fn expose(table: Table, mut s: bloodshot.Scene3D) {
+    let k = table.settings
+    let camera = bloodshot.Camera3D.photograph(v(0.0, 0.35, 8.6), v(0.0, 0.1, 0.0), 8.0, 0.24, 0.72, 0.0)
+    let masked = k.mask > 0.5
+    let sky = if masked { v(0.0, 0.0, 0.0) } else { v(k.env, k.env, k.env) }
+    s.begin_shutter(camera, camera, bloodshot.Trace3D {
+        spp: 512u32, bounces: 14u32, sample_key: .Some(7u64), environment: sky, zenith: if masked { sky } else { v(k.sky, k.sky, k.sky) }, dome_power: 1.5, exposure: k.exposure
+    })
+    let glass = bloodshot.Material3D {
+        ior: k.ior, transmission: 1.0, roughness: 0.0, albedo: v(1.0, 1.0, 1.0)
+        sigma_a: v(0.10*k.tint, 2.3*k.tint, 1.75*k.tint)
+    }
+    let white = bloodshot.Material3D { albedo: v(0.0, 0.0, 0.0), emission: v(60.0, 60.0, 60.0), base_ior: 1.0 }
+    let pose = bloodshot.Transform3D.at(v(0.0, 0.0, 0.0)).yaw(k.turn).pitch(k.tilt)
+    s.instance(table.heart, pose, if masked { white } else { glass })
+    if masked { return }
+    // Behind the glass, so the red glows on the side away from the key light.
+    lamp(table, mut s, v(-1.6, 2.0, -4.5), 3.4, 1.5*k.back)
+    lamp(table, mut s, v(-3.2, 4.2, 5.0), 1.5, 30.0*k.key)
+    lamp(table, mut s, v(4.6, 0.4, 2.0), 1.3, 14.0*k.rim)
+}
+
+impl bloodshot.Painter for Table {
+    fn draw(r: Table, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        v.stack("heart", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut _v => expose(r, mut stage.scene3d) }
+    }
+}
+
+priv fn film(settings: Settings) -> bloodshot.Scene<Table> fails { bloodshot.Error } {
+    let g = bloodshot.Geometry3D {}
+    let table = Table { settings, heart: g.add(heart(settings.fat)?), disc: g.add(bloodshot.Mesh3D.lathe([bloodshot.profile3d(0.0, 0.001), bloodshot.profile3d(1.0, 0.001), bloodshot.profile3d(1.0, 0.0), bloodshot.profile3d(0.0, 0.0)], 96)) }
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Heart")
+    seq.seek(bloodshot.ms(1000))
+    bloodshot.Scene<Table> {
+        title: "Heart", duration_ns: bloodshot.ms(1000), rig: move table, geometry: move g
+        spec: bloodshot.CanvasSpec.hd1080p60(), tl: seq.compile_timeline()?, audio: []
+    }
+}
+
+priv fn bind_controls(mut p: bloodshot.FilmParams) -> Result<Settings, bloodshot.Error> {
+    try { .Ok(controls(mut p)?) } catch { e => .Err(e) }
+}
+
+priv fn build_film(s: Settings) -> Result<bloodshot.Scene<Table>, bloodshot.Error> {
+    try { .Ok(film(s)?) } catch { e => .Err(e) }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        bloodshot.run_parametric_cli(std.os.args(), bind_controls, build_film)
+    }
+}

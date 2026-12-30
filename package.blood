@@ -1,4 +1,5 @@
 Package {
+    src: "src"
     name: "oxytocin"
     version: "0.1.0"
     entry: "oxytocin.main"
