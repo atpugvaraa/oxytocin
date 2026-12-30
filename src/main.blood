@@ -26,6 +26,11 @@ pub enum Cmd {
         @cli.Command(positional: true, value_name: "TWEAK", help: "the tweak's name")
         name: str,
     },
+    @cli.Command(help: "pack a tweak for jailbroken iPhones, rootless and rootful")
+    Deb {
+        @cli.Command(positional: true, value_name: "TWEAK", help: "the tweak's name")
+        name: str,
+    },
     @cli.Command(help: "show what is in an app's program file")
     Inspect {
         @cli.Command(positional: true, value_name: "FILE", help: "the program file")
@@ -225,6 +230,9 @@ fn run(cmd: Cmd) needs { std.sys.Host } fails { NoPhone, NoTweak, MachoError, To
         }
         .Build { name } => {
             say("made ${build(name)?}")
+        }
+        .Deb { name } => {
+            debs(name)?
         }
         .Inspect { file } => {
             let data = std.sys.Fs.read(file)?

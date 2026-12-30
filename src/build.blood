@@ -151,6 +151,41 @@ fn build(folder: str) -> str needs { std.sys.Host } fails { NoTweak, std.sys.IoE
     dylib
 }
 
+// A .deb is three files glued together: a version number, the control file, and the files to install.
+fn pack(name: str, dylib: str, root: str, arch: str) -> str needs { std.sys.Host } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    let work = "build/deb"
+    let place = "$work/data$root/Library/MobileSubstrate/DynamicLibraries"
+    let _ = sh("rm", ["-rf", work.clone()])?
+    std.sys.Fs.make_dir_all(place)?
+    std.sys.Fs.make_dir_all("$work/control")?
+    let _ = sh("cp", [dylib.clone(), "$place/$name.dylib"])?
+    let _ = sh("cp", ["Sources/$name/filter.plist", "$place/$name.plist"])?
+    // Apps don't run as root, so everyone has to be able to read both files.
+    let _ = sh("chmod", ["644", "$place/$name.plist"])?
+    let _ = sh("chmod", ["755", "$place/$name.dylib"])?
+    let _ = sh("codesign", ["-f", "-s", "-", "$place/$name.dylib"])?
+
+    let info = std.sys.Fs.read_text("Sources/$name/control")?.trim()
+    std.sys.write_text("$work/control/control", "$info\nArchitecture: $arch\n")?
+    std.sys.write_text("$work/debian-binary", "2.0\n")?
+    for part in ["control", "data"] {
+        let _ = sh("tar", ["-czf", "$work/$part.tar.gz", "--no-mac-metadata", "--format", "ustar", "--uid", "0", "--gid", "0", "--uname", "root", "--gname", "wheel", "-C", "$work/$part", "."])?
+    }
+
+    let deb = "build/${name}_$arch.deb"
+    let _ = sh("rm", ["-f", deb.clone()])?
+    let _ = sh("ar", ["-qcS", deb.clone(), "$work/debian-binary", "$work/control.tar.gz", "$work/data.tar.gz"])?
+    let _ = sh("rm", ["-rf", work])?
+    deb
+}
+
+// For jailbroken iPhones: one .deb for rootless jailbreaks and one for rootful.
+fn debs(name: str) needs { std.sys.Host } fails { NoTweak, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    let dylib = build(name)?
+    say("made ${pack(name, dylib, "/var/jb", "iphoneos-arm64")?} for rootless")
+    say("made ${pack(name, dylib, "", "iphoneos-arm")?} for rootful")
+}
+
 // -t takes a tweak's name, which gets built first, or a finished .dylib.
 fn ready(tweak: str) -> str needs { std.sys.Host } fails { NoTweak, std.sys.IoError, std.sys.Nonzero } {
     if tweak.ends_with(".dylib") {
