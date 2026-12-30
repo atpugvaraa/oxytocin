@@ -11,3 +11,6 @@
 .DS_Store
 /flight-kit/
 /.vibe-wise/
+.build/
+/index-build/
+/Package.resolved
