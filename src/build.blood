@@ -1,5 +1,9 @@
 namespace oxytocin
 
+pub struct NoTweak {
+    name: str,
+}
+
 fn promptField(label: str, fallback: str) -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, ToolFailed } {
     let byte = std.bytes.Bytes.with_capacity(1)
     while true {
@@ -113,3 +117,36 @@ public func tweakStart() {
     MyHook.activate()
 }
 "#
+
+fn nameOf(folder: str) -> str {
+    let names = folder.split("/")
+    let prev = ""
+        
+    for name in names {
+        if name.trim().len() > 0 {
+            prev = name.clone()
+        }
+    }
+    prev
+}
+
+// Builds one tweak and gives back the dylib's path.
+fn build(folder: str) -> str needs { std.sys.Host } fails { NoTweak, std.sys.IoError, std.sys.Nonzero } {
+    let name = nameOf(folder)
+    if !std.sys.Fs.exists("$folder/Package.swift")? {
+        fail NoTweak { name: name.clone() }
+    }
+    let step = begin("build", name)
+    let sdk = sh("xcrun", ["--sdk", "iphoneos", "--show-sdk-path"])?
+    let args: Vec<str> = ["swift", "build", "--package-path", folder.clone(), "--manifest-cache", "none", "-c", "release", "--triple", "arm64-apple-ios", "--sdk", sdk.trim(), "--product", name.clone()]
+    watch(step, "xcrun", args)?
+
+    // Ask Swift where it put the dylib, then copy it somewhere easy to find.
+    args.push("--show-bin-path")
+    let binPath = sh("xcrun", args)?
+    let dylib = "$folder/build/$name.dylib"
+    std.sys.Fs.make_dir_all("$folder/build")?
+    let _ = sh("cp", ["${binPath.trim()}/lib$name.dylib", dylib.clone()])?
+    end(step)?
+    dylib
+}

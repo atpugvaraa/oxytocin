@@ -19,6 +19,11 @@ pub enum Cmd {
         @cli.Command(positional: true, value_name: "APP", help: "the app's bundle ID, like com.burbn.instagram")
         app: str,
     },
+    @cli.Command(help: "build a tweak for sideloaded apps")
+    Build {
+        @cli.Command(positional: true, value_name: "TWEAK", help: "the tweak's name")
+        name: str,
+    },
     @cli.Command(help: "show what is in an app's program file")
     Inspect {
         @cli.Command(positional: true, value_name: "FILE", help: "the program file")
@@ -196,7 +201,7 @@ fn install(app: str, tweak: Option<str>) needs { std.sys.Host } fails { NoPhone,
     say("done, look at your iPhone")
 }
 
-fn run(cmd: Cmd) needs { std.sys.Host } fails { NoPhone, MachoError, ToolFailed, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+fn run(cmd: Cmd) needs { std.sys.Host } fails { NoPhone, NoTweak, MachoError, ToolFailed, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
     match cmd {
         .Status => {
             let phone = try { phoneLine()? } catch { NoPhone {} => "not connected", e => fail e }
@@ -208,6 +213,9 @@ fn run(cmd: Cmd) needs { std.sys.Host } fails { NoPhone, MachoError, ToolFailed,
         }
         .New { name, app } => {
             create(name, app)?
+        }
+        .Build { name } => {
+            say("made ${build(name)?}")
         }
         .Inspect { file } => {
             let data = std.sys.Fs.read(file)?
@@ -238,6 +246,7 @@ fn perform(cmd: Cmd) -> u8 needs { std.sys.Host } {
         MachoError.NotMacho => { say("the file is not 64-bit Mach-O file"); 1u8 },
         MachoError.NoRoom { need, have } => { say("not enough room: need $need, have $have"); 1u8 },
         NoPhone {} => { say("can't reach your iPhone. Plug it in, unlock it and try again"); 1u8 },
+        NoTweak { name } => { say("there is no Sources/$name folder here"); 1u8 },
         ToolFailed { name } => { say("$name did not finish"); 1u8 },
         std.sys.IoError { .. } => { say("could not read or write a file"); 1u8 },
         std.sys.Nonzero { output } => { say("a command failed: ${output.stderr}"); 1u8 },
